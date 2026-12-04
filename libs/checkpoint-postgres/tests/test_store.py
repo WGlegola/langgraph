@@ -533,6 +533,7 @@ def _create_vector_store(
     fake_embeddings: Embeddings,
     text_fields: list[str] | None = None,
     enable_ttl: bool = True,
+    index_kind: str | None = None,
 ) -> PostgresStore:
     """Create a store with vector search enabled."""
     database = f"test_{uuid4().hex[:16]}"
@@ -555,6 +556,8 @@ def _create_vector_store(
         "distance_type": distance_type,
         "fields": text_fields,
     }
+    if index_kind is not None:
+        index_config["ann_index_config"]["kind"] = index_kind
 
     with Connection.connect(admin_conn_string, autocommit=True) as conn:
         conn.execute(f"CREATE DATABASE {database}")
@@ -610,6 +613,32 @@ def test_vector_store_initialization(
     assert vector_store.index_config is not None
     assert vector_store.index_config["dims"] == fake_embeddings.dims
     assert vector_store.index_config["embed"] == fake_embeddings
+
+
+@pytest.mark.parametrize("index_kind", ["hnsw", "ivfflat", "flat"])
+def test_vector_index_kind(index_kind: str, fake_embeddings: Embeddings) -> None:
+    """Setup creates the configured ANN index; a flat index creates none."""
+    with _create_vector_store(
+        "vector", "cosine", fake_embeddings, index_kind=index_kind
+    ) as store:
+        with store._cursor() as cur:
+            cur.execute(
+                """
+                SELECT am.amname FROM pg_class c
+                JOIN pg_am am ON am.oid = c.relam
+                WHERE c.relname = 'store_vectors_embedding_idx'
+                """
+            )
+            row = cur.fetchone()
+        if index_kind == "flat":
+            assert row is None
+        else:
+            assert row is not None
+            assert row["amname"] == index_kind
+
+        store.put(("test",), "doc1", {"text": "short text"})
+        results = store.search(("test",), query="short text")
+        assert [r.key for r in results] == ["doc1"]
 
 
 def test_vector_insert_with_auto_embedding(vector_store: PostgresStore) -> None:
